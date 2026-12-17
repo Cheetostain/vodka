@@ -20064,6 +20064,33 @@ mod local_shadow {
         }
     }
 
+    /// Frames in a row that asked for a diversion. The extra clear comes for a frame or two;
+    /// one that comes every frame is the map's own and is left alone.
+    #[derive(Default)]
+    struct Run { last: u64, frames: u32 }
+
+    impl Run {
+        const LIMIT: u32 = 4;
+
+        /// Whether `frame` may still be diverted. Frame numbers may skip by up to 3.
+        fn allows(&mut self, frame: u64) -> bool {
+            if frame > self.last {
+                self.frames = if frame - self.last <= 3 { self.frames.saturating_add(1) } else { 1 };
+                self.last = frame;
+            }
+            self.frames <= Self::LIMIT
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_clear_in_every_frame_is_left_alone_and_a_rare_one_is_not() {
+        let mut r = Run::default();
+        let asked: Vec<bool> = [100, 101, 101, 103, 104, 105, 108, 109].map(|f| r.allows(f)).into();
+        assert_eq!(asked, [true, true, true, true, true, false, false, false]);
+        assert!(r.allows(113) && r.allows(114));
+    }
+
     #[cfg(test)]
     #[test]
     #[ignore = "requires an isolated D3D12 device"]
@@ -20210,6 +20237,12 @@ mod local_shadow {
             let mut desc = unsafe { texture.GetDesc() };
             if desc.Width != 1024 || desc.Height != 1024 || desc.Format != DXGI_FORMAT_R16_TYPELESS
                 || desc.MipLevels != 1 || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1 { return None; }
+            static RUN: Mutex<Run> = Mutex::new(Run { last: 0, frames: 0 });
+            if !RUN.lock().unwrap_or_else(|e| e.into_inner()).allows(crate::queue::presented() + 1) {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::warn!("local shadow isolation: the clear comes every frame, original target kept"));
+                return None;
+            }
             let host = crate::host::host()?;
             desc.Alignment = 0;
             desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
