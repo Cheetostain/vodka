@@ -3218,7 +3218,7 @@ thread_local! {
 /// Whether a program of `stage` adds the host's zero to its user-data rows: on NVIDIA, in the
 /// stages of a graphics pipeline (`super::shader::USER_ZERO`, LarpCity #2811); compute programs
 /// and other GPUs read their rows as before.
-fn user_zero_wanted(stage: HwStage) -> bool {
+pub(super) fn user_zero_wanted(stage: HwStage) -> bool {
     #[cfg(test)]
     if let Some(wanted) = TEST_USER_ZERO.get() {
         return wanted;
@@ -19938,6 +19938,12 @@ mod s_buffer_load_tests {
     /// clamp (`UMin`), `view_shift` guard (`UMax` or `share_view_shift_bounds`),
     /// and constant byte offset.
     fn inspect_raw_f32_loads(dxil: &[u8]) -> Vec<RawLoadInfo> {
+        inspect_loads(dxil).0
+    }
+
+    /// [`inspect_raw_f32_loads`], and the row of each `dx.op.cbufferLoadLegacy.i32`
+    /// call where the code names it (`None`: a row it computes).
+    fn inspect_loads(dxil: &[u8]) -> (Vec<RawLoadInfo>, Vec<Option<i64>>) {
         let start = dxil
             .windows(4)
             .position(|w| w == b"BC\xc0\xde")
@@ -20001,6 +20007,7 @@ mod s_buffer_load_tests {
         let mut symtab: HashMap<u32, String> = HashMap::new();
         let mut defs: HashMap<u32, Def> = HashMap::new();
         let mut raw_loads: Vec<(u32, u32)> = Vec::new();
+        let mut cbuffer_rows: Vec<u32> = Vec::new();
         let mut inst_id = 0u32;
 
         while b.pos + 2 <= bc.len() * 8 {
@@ -20086,6 +20093,9 @@ mod s_buffer_load_tests {
                                 if name == "dx.op.rawBufferLoad.f32" {
                                     raw_loads.push((args[2], args[4]));
                                 }
+                                if name == "dx.op.cbufferLoadLegacy.i32" {
+                                    cbuffer_rows.push(args[2]);
+                                }
                                 if !func_void.get(&callee).copied().unwrap_or(false) {
                                     defs.insert(inst_id, Def::Call(name, args));
                                     inst_id += 1;
@@ -20103,7 +20113,8 @@ mod s_buffer_load_tests {
             }
         }
 
-        raw_loads
+        let rows = cbuffer_rows.iter().map(|id| const_int.get(id).copied()).collect();
+        let raw = raw_loads
             .into_iter()
             .map(|(addr_id, mask_id)| {
                 let mask = *const_int.get(&mask_id).expect("constant rawBufferLoad mask") as u8;
@@ -20195,7 +20206,8 @@ mod s_buffer_load_tests {
                     const_offset,
                 }
             })
-            .collect()
+            .collect();
+        (raw, rows)
     }
 
     enum OffsetKind {
@@ -20459,6 +20471,32 @@ mod s_buffer_load_tests {
                 .iter()
                 .all(|l| l.has_view_shift_guard && l.has_umin_clamp)
         );
+    }
+
+    #[test]
+    fn the_quad_mask_row_is_unknown_to_the_driver_where_the_host_zero_is_wanted() {
+        // A container whose one part, `OSG1`, writes SV_Position (float4) at row 0.
+        let mut part: Vec<u8> = [1u32, 8, 0, 40, 0, 1, 3, 0, 0xf, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        part.extend(b"SV_Position\0");
+        let mut first = b"DXBC".to_vec();
+        first.extend([0; 16]);
+        for v in [1, 44 + part.len() as u32, 1, 36] {
+            first.extend(v.to_le_bytes());
+        }
+        first.extend(b"OSG1");
+        first.extend((part.len() as u32).to_le_bytes());
+        first.extend(part);
+        let was = super::TEST_USER_ZERO.replace(Some(false));
+        let plain = crate::emit::quad_mask_ps(&first).unwrap();
+        super::TEST_USER_ZERO.set(Some(true));
+        let zeroed = crate::emit::quad_mask_ps(&first).unwrap();
+        super::TEST_USER_ZERO.set(was);
+        assert_eq!(inspect_loads(&plain.dxil).1, [Some(0)]);
+        assert_eq!(inspect_loads(&zeroed.dxil).1, [Some(0), None]);
+        assert_eq!((plain.user_data.len(), zeroed.user_data.len()), (1, 2));
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            v.validate(&mut zeroed.dxil.clone()).expect("DXIL validation failed");
+        }
     }
 
     #[test]

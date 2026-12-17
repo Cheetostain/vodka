@@ -99,7 +99,7 @@ fn translation_inputs() {
     pin(
         "translator",
         larp_shader::sources().iter().copied().chain([SHADER]),
-        "84489667448adc8f620585c604c8ce3a124e623e561048bea47cee5e75f8ed4b",
+        "c3b8e53a571c95e18f25f27b3d53d2abb85ad602dcb720d030a2d5e691bc1b0e",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");
@@ -282,7 +282,7 @@ fn shipped_replacements() {
             (name, digest)
         })
         .collect();
-    assert_eq!(expected.len(), 183);
+    assert_eq!(expected.len(), 182);
     let mut names = Vec::new();
     for path in files(&dir) {
         let name = path
@@ -469,7 +469,6 @@ aabaf83916b7ba0df5302f9275d0a4ae4f0c11de99ce6a3dd3c24cdb7f6da018  be59cd593738e5
 9e4006284143382922b2644586b248e4b363850713c71a898aefed09db4c6b62  c07823591d4c66c0.compute.dxil
 5769812c79dfe6013b068bf9ce721003e9d3082a7cebb731a7c766b1d0f1ff35  c2d3fdeffa839418.compute.dxil
 bc9cba98501220aab033617aa1a82d34df6e7c3ce62891c2a106b956b5d9df4d  c2d3fdeffa839418.compute.views
-1294af1fc5f21c6b7b3a36aa3f425ce86584d916d1f83138b42573c843471200  c3f65a5eb6b8cbb3.pixel.dxil
 d6f6892321191e78974422f41c4eba557357043705aa8772b293c51b3a4ea3fb  c4183d3cbee28e8e.compute.dxil
 cb9696c6a4683016dda166f310db8d77f9bd485ee01c882a39ebc3e8cd67eadd  c44697c4f620d86e.compute.dxil
 220e6d1292fb91d352972a030aaab3fe1aa947aecf88a556de88013bb402695d  c44697c4f620d86e.compute.views
