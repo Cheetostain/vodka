@@ -20022,6 +20022,8 @@ mod local_shadow {
     }
 
     use history::History;
+    #[cfg(test)]
+    use crate::host::dsv_desc_key;
     use crate::host::HostList;
     use crate::pipeline::host::HostPipeline;
     use std::sync::{Mutex, OnceLock};
@@ -20053,6 +20055,69 @@ mod local_shadow {
         texture: ID3D12Resource,
         view: D3D12_DEPTH_STENCIL_VIEW_DESC,
         draws: u32,
+    }
+
+    /// The depth view caches are keyed by COM pointer: forget this one before its address can come back.
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            crate::host::invalidate_target_views();
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "requires an isolated D3D12 device"]
+    fn a_private_targets_view_does_not_outlive_it() {
+        let host = crate::host::host().expect("D3D12 host");
+        let list = host.new_list().unwrap();
+        let depth = |size: u32| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: u64::from(size), Height: size,
+                DepthOrArraySize: 1, MipLevels: 1, Format: DXGI_FORMAT_R16_TYPELESS,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, ..Default::default()
+            };
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: a plain creation on our device.
+            unsafe {
+                host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                    D3D12_RESOURCE_STATE_DEPTH_WRITE, None, &mut made)
+            }.unwrap();
+            made.unwrap()
+        };
+        let view = D3D12_DEPTH_STENCIL_VIEW_DESC {
+            Format: DXGI_FORMAT_D16_UNORM, ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D, ..Default::default()
+        };
+        let map = depth(1024);
+        let key = (1, map.as_raw() as usize);
+        let (mut reused, mut stale) = (0, 0);
+        for _ in 0..200 {
+            let mut history = History::new();
+            history.observe(key, 0);
+            history.observe(key, 1);
+            *HISTORY.lock().unwrap() = history;
+            let target = list.local_shadow.clear(&list, key.0, &map, Some(view), true).expect("the clear is diverted");
+            list.local_shadow.bind_private(&list);
+            let address = target.as_raw() as usize;
+            drop(target);
+            list.close();
+            list.reset();
+            // Another texture that D3D12 may put at the freed one's address.
+            let next = depth(512);
+            if next.as_raw() as usize == address {
+                reused += 1;
+                let key = (address, dsv_desc_key(&view).map(Some).unwrap());
+                stale += u32::from(host.with_target_views(|v| v.dsv_cache.lookup_or_alloc(key).1));
+                // (the look put this address in the cache, with no view made for it)
+                crate::host::invalidate_target_views();
+            }
+        }
+        eprintln!("address reused {reused} of 200 times, freed texture's view found {stale} times");
+        assert!(reused > 0, "D3D12 never reused an address: nothing was tested");
+        assert_eq!(stale, 0);
+        list.close();
+        list.release();
     }
 
     // A list is recorded by one worker at a time. As with other per-list
