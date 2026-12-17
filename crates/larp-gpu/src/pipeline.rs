@@ -18,6 +18,8 @@
 
 #[cfg(test)]
 mod cache_hardware;
+#[cfg(test)]
+mod quad_mask_hardware;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
