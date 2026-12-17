@@ -3205,11 +3205,17 @@ pub fn set_host_nvidia(on: bool) {
 
 /// Whether the host GPU is NVIDIA's ([`set_host_nvidia`]).
 pub fn host_nvidia() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_HOST_NVIDIA.get() {
+        return on;
+    }
     HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]
 thread_local! {
+    /// For tests on this thread: what [`host_nvidia`] answers.
+    pub(super) static TEST_HOST_NVIDIA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// For tests on this thread: whether user-data rows add the host's zero
     /// ([`user_zero_wanted`]), whatever the host and the stage.
     pub(super) static TEST_USER_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -20486,14 +20492,17 @@ mod s_buffer_load_tests {
         first.extend(b"OSG1");
         first.extend((part.len() as u32).to_le_bytes());
         first.extend(part);
-        let was = super::TEST_USER_ZERO.replace(Some(false));
+        let was = super::TEST_HOST_NVIDIA.replace(Some(false));
         let plain = crate::emit::quad_mask_ps(&first).unwrap();
-        super::TEST_USER_ZERO.set(Some(true));
+        super::TEST_HOST_NVIDIA.set(Some(true));
         let zeroed = crate::emit::quad_mask_ps(&first).unwrap();
-        super::TEST_USER_ZERO.set(was);
+        super::TEST_HOST_NVIDIA.set(was);
         assert_eq!(inspect_loads(&plain.dxil).1, [Some(0)]);
         assert_eq!(inspect_loads(&zeroed.dxil).1, [Some(0), None]);
-        assert_eq!((plain.user_data.len(), zeroed.user_data.len()), (1, 2));
+        let dwords = |h: &crate::emit::HostShader| h.user_data.iter().map(|u| (u.index, u.root)).collect::<Vec<_>>();
+        let (mask, zero) = (RootType::Other(super::super::shader::USER_QUAD_MASK), RootType::Other(super::super::shader::USER_ZERO));
+        assert_eq!(dwords(&plain), [(0, mask)]);
+        assert_eq!(dwords(&zeroed), [(0, mask), (1, zero)]);
         if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
             v.validate(&mut zeroed.dxil.clone()).expect("DXIL validation failed");
         }
